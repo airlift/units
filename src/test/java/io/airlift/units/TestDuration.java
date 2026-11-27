@@ -452,13 +452,23 @@ public class TestDuration
     {
         return new Object[][] {
                 new Object[] {NANOSECONDS, NANOSECONDS, 1.0},
+                new Object[] {NANOSECONDS, MICROSECONDS, 1.0 / 1000},
                 new Object[] {NANOSECONDS, MILLISECONDS, 1.0 / 1000_000},
                 new Object[] {NANOSECONDS, SECONDS, 1.0 / 1000_000 / 1000},
                 new Object[] {NANOSECONDS, MINUTES, 1.0 / 1000_000 / 1000 / 60},
                 new Object[] {NANOSECONDS, HOURS, 1.0 / 1000_000 / 1000 / 60 / 60},
                 new Object[] {NANOSECONDS, DAYS, 1.0 / 1000_000 / 1000 / 60 / 60 / 24},
 
+                new Object[] {MICROSECONDS, NANOSECONDS, 1000.0},
+                new Object[] {MICROSECONDS, MICROSECONDS, 1.0},
+                new Object[] {MICROSECONDS, MILLISECONDS, 1.0 / 1000},
+                new Object[] {MICROSECONDS, SECONDS, 1.0 / 1000_000},
+                new Object[] {MICROSECONDS, MINUTES, 1.0 / 1000_000 / 60},
+                new Object[] {MICROSECONDS, HOURS, 1.0 / 1000_000 / 60 / 60},
+                new Object[] {MICROSECONDS, DAYS, 1.0 / 1000_000 / 60 / 60 / 24},
+
                 new Object[] {MILLISECONDS, NANOSECONDS, 1000000.0},
+                new Object[] {MILLISECONDS, MICROSECONDS, 1000.0},
                 new Object[] {MILLISECONDS, MILLISECONDS, 1.0},
                 new Object[] {MILLISECONDS, SECONDS, 1.0 / 1000},
                 new Object[] {MILLISECONDS, MINUTES, 1.0 / 1000 / 60},
@@ -466,6 +476,7 @@ public class TestDuration
                 new Object[] {MILLISECONDS, DAYS, 1.0 / 1000 / 60 / 60 / 24},
 
                 new Object[] {SECONDS, NANOSECONDS, 1000000.0 * 1000},
+                new Object[] {SECONDS, MICROSECONDS, 1000_000.0},
                 new Object[] {SECONDS, MILLISECONDS, 1000},
                 new Object[] {SECONDS, SECONDS, 1},
                 new Object[] {SECONDS, MINUTES, 1.0 / 60},
@@ -473,6 +484,7 @@ public class TestDuration
                 new Object[] {SECONDS, DAYS, 1.0 / 60 / 60 / 24},
 
                 new Object[] {MINUTES, NANOSECONDS, 1000000.0 * 1000 * 60},
+                new Object[] {MINUTES, MICROSECONDS, 1000_000.0 * 60},
                 new Object[] {MINUTES, MILLISECONDS, 1000 * 60},
                 new Object[] {MINUTES, SECONDS, 60},
                 new Object[] {MINUTES, MINUTES, 1},
@@ -480,6 +492,7 @@ public class TestDuration
                 new Object[] {MINUTES, DAYS, 1.0 / 60 / 24},
 
                 new Object[] {HOURS, NANOSECONDS, 1000000.0 * 1000 * 60 * 60},
+                new Object[] {HOURS, MICROSECONDS, 1000_000.0 * 60 * 60},
                 new Object[] {HOURS, MILLISECONDS, 1000 * 60 * 60},
                 new Object[] {HOURS, SECONDS, 60 * 60},
                 new Object[] {HOURS, MINUTES, 60},
@@ -487,6 +500,7 @@ public class TestDuration
                 new Object[] {HOURS, DAYS, 1.0 / 24},
 
                 new Object[] {DAYS, NANOSECONDS, 1000000.0 * 1000 * 60 * 60 * 24},
+                new Object[] {DAYS, MICROSECONDS, 1000_000.0 * 60 * 60 * 24},
                 new Object[] {DAYS, MILLISECONDS, 1000 * 60 * 60 * 24},
                 new Object[] {DAYS, SECONDS, 60 * 60 * 24},
                 new Object[] {DAYS, MINUTES, 60 * 24},
