@@ -20,6 +20,8 @@ import io.airlift.json.JsonCodec;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Locale;
 
 import static io.airlift.testing.EquivalenceTester.comparisonTester;
@@ -33,6 +35,7 @@ import static io.airlift.units.DataSize.Unit.TERABYTE;
 import static io.airlift.units.DataSize.succinctBytes;
 import static io.airlift.units.DataSize.succinctDataSize;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.testng.Assert.assertEquals;
 
@@ -187,6 +190,45 @@ public class TestDataSize
         DataSize tooLargeAsDouble = DataSize.ofBytes((1L << 53) + 1);
         assertEquals(DataSize.valueOf(Long.toString(tooLargeAsDouble.toBytes()) + "B"), tooLargeAsDouble, "should parse as long and not double");
         assertEquals(DataSize.valueOf(Long.toString(tooLargeAsDouble.toBytes()) + ".0B"), DataSize.ofBytes(1L << 53), "should parse as double");
+    }
+
+    @Test
+    public void testValueOfEdgeCases()
+    {
+        assertValueOf(" \t\u000B\f\r12.5 kB\n", 12.5, KILOBYTE);
+        assertValueOf("3EB", 3, EXABYTE);
+        assertEquals(DataSize.valueOf("0.000000000001TB"), DataSize.ofBytes(1));
+        // integer parse cutoff: 18 digits parsed in place, 19 digits by Long.parseLong
+        assertEquals(DataSize.valueOf("999999999999999999B"), DataSize.ofBytes(999_999_999_999_999_999L));
+        assertEquals(DataSize.valueOf("9223372036854775807B"), DataSize.ofBytes(Long.MAX_VALUE));
+        // decimal parse cutoff: 15 digits use the exact power-of-ten division, 16 digits use Double.parseDouble
+        assertEquals(DataSize.valueOf("0.00000000000001PB"), DataSize.ofBytes(11));
+        assertEquals(DataSize.valueOf("936740952194525.1kB"), DataSize.ofBytes(959222735047193728L));
+        // every power of ten used by the exact decimal path
+        for (int scale = 1; scale <= 14; scale++) {
+            String number = new BigDecimal(1.0 / (1L << scale)).toPlainString();
+            assertEquals(DataSize.valueOf(number + "EB"), DataSize.ofBytes(1L << (60 - scale)), number);
+        }
+        // byte counts accepted by Long.parseLong but not by the grammar
+        assertEquals(DataSize.valueOf("-0B"), DataSize.ofBytes(0));
+        assertEquals(DataSize.valueOf("\uFF11\uFF12B"), DataSize.ofBytes(12));
+
+        assertThatThrownBy(() -> DataSize.valueOf("1.B")).isInstanceOf(IllegalArgumentException.class).hasMessage("size is not a valid data size string: 1.B");
+        assertThatThrownBy(() -> DataSize.valueOf(".5kB")).isInstanceOf(IllegalArgumentException.class).hasMessage("size is not a valid data size string: .5kB");
+        assertThatThrownBy(() -> DataSize.valueOf("-1B")).isInstanceOf(IllegalArgumentException.class).hasMessage("size is not a valid data size string: -1B");
+        assertThatThrownBy(() -> DataSize.valueOf("1KB")).isInstanceOf(IllegalArgumentException.class).hasMessage("Unknown unit: KB");
+        assertThatThrownBy(() -> DataSize.valueOf("1kBB")).isInstanceOf(IllegalArgumentException.class).hasMessage("Unknown unit: kBB");
+        for (String invalid : List.of("1/B", "1:B", "1@B", "1[B", "1`B", "1{B", "12", "+1B", "-000000000000000000000B")) {
+            assertThatThrownBy(() -> DataSize.valueOf(invalid)).isInstanceOf(IllegalArgumentException.class).hasMessage("size is not a valid data size string: " + invalid);
+        }
+        assertThatThrownBy(() -> DataSize.valueOf("9999999999999999999B")).isInstanceOf(NumberFormatException.class).hasMessage("For input string: \"9999999999999999999\"");
+    }
+
+    private static void assertValueOf(String string, double expectedValue, DataSize.Unit expectedUnit)
+    {
+        DataSize size = DataSize.valueOf(string);
+        assertEquals(size.getUnit(), expectedUnit);
+        assertEquals(size.getValue(), expectedValue);
     }
 
     @Test(expectedExceptions = NullPointerException.class, expectedExceptionsMessageRegExp = "size is null")
