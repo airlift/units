@@ -61,7 +61,7 @@ final class ConstraintValidatorAssert<A extends Annotation, T>
         @Override
         public String getDefaultConstraintMessageTemplate()
         {
-            throw new UnsupportedOperationException();
+            return "";
         }
 
         @Override
