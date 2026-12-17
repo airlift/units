@@ -459,17 +459,21 @@ public final class DataSize
                 return BYTE;
             }
             if (length == 2 && value.charAt(start + 1) == 'B') {
-                Unit unit = switch (value.charAt(start)) {
-                    case 'k' -> KILOBYTE;
-                    case 'M' -> MEGABYTE;
-                    case 'G' -> GIGABYTE;
-                    case 'T' -> TERABYTE;
-                    case 'P' -> PETABYTE;
-                    case 'E' -> EXABYTE;
-                    default -> null;
-                };
-                if (unit != null) {
-                    return unit;
+                switch (value.charAt(start)) {
+                    case 'k':
+                        return KILOBYTE;
+                    case 'M':
+                        return MEGABYTE;
+                    case 'G':
+                        return GIGABYTE;
+                    case 'T':
+                        return TERABYTE;
+                    case 'P':
+                        return PETABYTE;
+                    case 'E':
+                        return EXABYTE;
+                    default:
+                        break;
                 }
             }
             throw new IllegalArgumentException("Unknown unit: " + value.substring(start, end));

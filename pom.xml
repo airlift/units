@@ -41,8 +41,7 @@
         <air.check.skip-license>true</air.check.skip-license>
         <air.check.skip-pmd>true</air.check.skip-pmd>
         <air.javadoc.lint>-missing</air.javadoc.lint>
-        <!-- This needs to match Airlift version -->
-        <project.build.targetJdk>22</project.build.targetJdk>
+        <project.build.targetJdk>11</project.build.targetJdk>
         <dep.airlift.version>363</dep.airlift.version>
     </properties>
 
@@ -106,6 +105,15 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <!-- Test dependencies (io.airlift:json, io.airlift:testing) require JDK 22 -->
+                    <testRelease>22</testRelease>
+                </configuration>
+            </plugin>
+
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
