@@ -95,6 +95,18 @@
             <scope>test</scope>
         </dependency>
 
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.openjdk.jmh</groupId>
+            <artifactId>jmh-generator-annprocess</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- for testing -->
         <dependency>
             <groupId>org.testng</groupId>
@@ -111,6 +123,7 @@
                 <configuration>
                     <!-- Test dependencies (io.airlift:json, io.airlift:testing) require JDK 22 -->
                     <testRelease>22</testRelease>
+                    <testCompilerArgument>-proc:full</testCompilerArgument>
                 </configuration>
             </plugin>
 

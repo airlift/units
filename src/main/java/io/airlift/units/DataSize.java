@@ -21,7 +21,6 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import static java.lang.Long.numberOfLeadingZeros;
 import static java.lang.Math.floor;
 import static java.lang.Math.multiplyExact;
-import static java.lang.Math.round;
 import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 
@@ -30,13 +29,10 @@ public final class DataSize
 {
     public static final DataSize ZERO = new DataSize(0, Unit.BYTE);
 
-    private static final double[] POWERS_OF_TEN = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14};
-
-    // We iterate over the DATASIZE_UNITS constant in convertToMostSuccinctDataSize()
-    // instead of Unit.values() as the latter results in non-trivial amount of memory
-    // allocation when that method is called in a tight loop. The reason is that the values()
-    // call allocates a new array at each call.
+    // Unit.values() allocates a new array on each call.
     private static final Unit[] DATASIZE_UNITS = Unit.values();
+    private static final DataSize[][] SIZES = new DataSize[DATASIZE_UNITS.length][UnitCache.SIZE];
+    private static final UnitCache<String> STRINGS = new UnitCache<>(DATASIZE_UNITS.length);
 
     /**
      * Creates a {@link DataSize} instance with the provided quantity of the provided {@link Unit}. This
@@ -52,15 +48,20 @@ public final class DataSize
         if (size == 0) {
             return ZERO;
         }
+        return ofBytes(toBytes(size, unit), unit);
+    }
+
+    private static long toBytes(long size, Unit unit)
+    {
         requireNonNull(unit, "unit is null");
-        if (!(size >= 0)) {
+        if (size < 0) {
             throw new IllegalArgumentException(format("size is negative: %s", size));
         }
         if (unit == Unit.BYTE) {
-            return new DataSize(size, unit);
+            return size;
         }
         try {
-            return new DataSize(multiplyExact(size, unit.inBytes()), unit);
+            return multiplyExact(size, unit.inBytes());
         }
         catch (ArithmeticException e) {
             throw new IllegalArgumentException(format("size is too large to be represented in bytes: %s%s", size, unit.getUnitString()));
@@ -72,7 +73,30 @@ public final class DataSize
         if (bytes == 0) {
             return ZERO;
         }
-        return new DataSize(bytes, Unit.BYTE);
+        return ofBytes(bytes, Unit.BYTE);
+    }
+
+    private static DataSize ofBytes(long bytes, Unit unit)
+    {
+        if (!isCacheable(bytes)) {
+            return new DataSize(bytes, unit);
+        }
+
+        DataSize[] cache = SIZES[unit.ordinal()];
+        int index = UnitCache.index(bytes);
+        DataSize cached = cache[index];
+        if (cached == null || cached.bytes != bytes) {
+            cached = new DataSize(bytes, unit);
+            cache[index] = cached;
+        }
+        return cached;
+    }
+
+    private static boolean isCacheable(long bytes)
+    {
+        // Cache 0..1023 and their power-of-two multiples, including their JSON byte counts.
+        // Arbitrary byte counters should not evict these on every update.
+        return Long.numberOfLeadingZeros(bytes) + Long.numberOfTrailingZeros(bytes) >= Long.SIZE - 10;
     }
 
     /**
@@ -83,7 +107,7 @@ public final class DataSize
         if (bytes == 0) {
             return ZERO;
         }
-        return new DataSize(bytes, succinctUnit(bytes));
+        return ofBytes(bytes, succinctUnit(bytes));
     }
 
     /**
@@ -99,7 +123,7 @@ public final class DataSize
             return ZERO;
         }
         long roundedSize = roundDoubleSizeInUnitToLongBytes(size, unit);
-        return new DataSize(roundedSize, succinctUnit(roundedSize));
+        return succinctBytes(roundedSize);
     }
 
     private final long bytes;
@@ -205,7 +229,7 @@ public final class DataSize
         if (unit == this.unit) {
             return this;
         }
-        return new DataSize(bytes, unit);
+        return ofBytes(bytes, requireNonNull(unit, "unit is null"));
     }
 
     public DataSize succinct()
@@ -226,112 +250,153 @@ public final class DataSize
     @JsonValue
     public String toBytesValueString()
     {
-        return bytes + Unit.BYTE.getUnitString();
+        return formatSize(Unit.BYTE);
     }
 
     @Override
     public String toString()
     {
-        // Fast-path for exact byte values
-        if (this.unit == Unit.BYTE) {
-            return toBytesValueString();
+        return formatSize(unit);
+    }
+
+    private String formatSize(Unit unit)
+    {
+        if (!isCacheable(bytes)) {
+            return formatUncached(unit);
         }
-        double unitValue = getValue();
-        //noinspection FloatingPointEquality
+        String cached = STRINGS.get(bytes, unit);
+        return cached != null ? cached : STRINGS.put(bytes, unit, formatUncached(unit));
+    }
+
+    private String formatUncached(Unit unit)
+    {
+        if (unit == Unit.BYTE) {
+            return bytes + unit.getUnitString();
+        }
+        double unitValue = getValue(unit);
         if (floor(unitValue) == unitValue) {
             return ((long) unitValue) + unit.getUnitString();
         }
-        return formatValue(unitValue) + unit.getUnitString();
+        return UnitFormatter.format(unitValue, unit.getUnitString());
+    }
+
+    /**
+     * Appends the same text as {@link #toString()} to an existing buffer.
+     */
+    public void appendTo(StringBuilder builder)
+    {
+        if (unit == Unit.BYTE) {
+            builder.append(bytes).append(unit.getUnitString());
+            return;
+        }
+        double unitValue = getValue();
+        if (floor(unitValue) == unitValue) {
+            builder.append((long) unitValue).append(unit.getUnitString());
+            return;
+        }
+        UnitFormatter.appendTo(builder, unitValue, unit.getUnitString());
     }
 
     @JsonCreator
     public static DataSize valueOf(String size)
             throws IllegalArgumentException
     {
+        long bytes = tryParseBytes(size);
+        if (bytes >= 0) {
+            return ofBytes(bytes);
+        }
+        int start = UnitParser.skipWhitespace(size, 0);
+        int end = UnitParser.skipNumber(size, start);
+        Unit unit = parseUnit(size, start, end);
+        if (size.indexOf('.', start) == -1) {
+            return of(parseLong(size, start, end), unit);
+        }
+        return ofBytes(roundDoubleSizeInUnitToLongBytes(UnitParser.parseDouble(size, start, end), unit), unit);
+    }
+
+    /**
+     * Equivalent to {@code valueOf(size).toBytes()} without constructing a data size.
+     */
+    public static long parseBytes(String size)
+    {
+        long bytes = tryParseBytes(size);
+        if (bytes >= 0) {
+            return bytes;
+        }
+        int start = UnitParser.skipWhitespace(size, 0);
+        int end = UnitParser.skipNumber(size, start);
+        Unit unit = parseUnit(size, start, end);
+        if (size.indexOf('.', start) == -1) {
+            return toBytes(parseLong(size, start, end), unit);
+        }
+        return roundDoubleSizeInUnitToLongBytes(UnitParser.parseDouble(size, start, end), unit);
+    }
+
+    // JSON contains a long followed by B. Leave decimal values, whitespace and
+    // other units to the full parser without throwing on valid inputs.
+    private static long tryParseBytes(String size)
+    {
         requireNonNull(size, "size is null");
-        boolean expression = !size.isEmpty();
-        if (!expression) {
+        if (size.isEmpty()) {
             throw new IllegalArgumentException("size is empty");
         }
-
-        // Allocation-free equivalent of matching ^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s*$
-        int numberStart = skipWhitespace(size, 0);
-        int numberEnd = skipNumber(size, numberStart);
-        int unitStart = skipWhitespace(size, numberEnd);
-        int unitEnd = skipLetters(size, unitStart);
-        if (numberEnd == numberStart || unitEnd == unitStart || skipWhitespace(size, unitEnd) != size.length()) {
-            return parseLenientByteCount(size);
+        int end = size.length() - 1;
+        if (end < 1 || end > 19 || size.charAt(end) != 'B' || !Character.isDigit(size.charAt(end - 1))) {
+            return -1;
         }
-        Unit unit = Unit.fromUnitString(size, unitStart, unitEnd);
-        int dot = size.indexOf('.', numberStart);
-        if (dot == -1) {
-            // Strings without decimals can avoid precision loss by parsing as long
-            return DataSize.of(parseLong(size, numberStart, numberEnd), unit);
-        }
-        return new DataSize(roundDoubleSizeInUnitToLongBytes(parseDecimal(size, numberStart, numberEnd), unit), unit);
-    }
 
-    // Also accept byte counts that Long.parseLong accepts but the grammar rejects, such as "-0B" or non-ASCII digits, for compatibility
-    private static DataSize parseLenientByteCount(String size)
-    {
-        int length = size.length();
-        if (length > 1 && length <= 20 && size.charAt(0) != '+' && size.charAt(length - 1) == 'B') {
-            try {
-                return ofBytes(Long.parseLong(size, 0, length - 1, 10));
-            }
-            catch (RuntimeException ignored) {
-                // not a valid byte count either
-            }
-        }
-        throw new IllegalArgumentException("size is not a valid data size string: " + size);
-    }
-
-    // Same character set as the regex \s
-    private static int skipWhitespace(String value, int index)
-    {
-        while (index < value.length()) {
-            char c = value.charAt(index);
-            if (c != ' ' && (c < '\t' || c > '\r')) {
+        // For compatibility, also accept "-0B" and non-ASCII decimal digits in byte counts.
+        boolean negative = size.charAt(0) == '-';
+        int index = negative ? 1 : 0;
+        long bytes = 0;
+        for (; index + 4 <= end; index += 4) {
+            int digits = parseFourAsciiDigits(size, index);
+            if (digits < 0) {
                 break;
             }
-            index++;
+            bytes = bytes * 10_000 + digits;
         }
-        return index;
-    }
-
-    private static int skipLetters(String value, int index)
-    {
-        while (index < value.length()) {
-            char c = value.charAt(index);
-            if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z')) {
-                break;
+        for (; index < end; index++) {
+            int digit = Character.digit(size.charAt(index), 10);
+            if (digit < 0) {
+                return -1;
             }
-            index++;
+            bytes = bytes * 10 + digit;
         }
-        return index;
+
+        // 10^19 < 2^64, so any overflow is negative and falls back to the full parser.
+        return negative ? -bytes : bytes;
     }
 
-    private static int skipDigits(String value, int index)
+    private static int parseFourAsciiDigits(String input, int offset)
     {
-        while (index < value.length()) {
-            char c = value.charAt(index);
-            if (c < '0' || c > '9') {
-                break;
-            }
-            index++;
+        // Pack four UTF-16 code units for SWAR, with the first in the low 16 bits.
+        long chars = input.charAt(offset) |
+                ((long) input.charAt(offset + 1) << 16) |
+                ((long) input.charAt(offset + 2) << 32) |
+                ((long) input.charAt(offset + 3) << 48);
+
+        // XOR with '0' maps ASCII digits to 0..9. Only these values fit in four
+        // bits both before and after adding six to each lane.
+        long digits = chars ^ 0x0030_0030_0030_0030L;
+        long biased = digits + 0x0006_0006_0006_0006L;
+        if (((digits | biased) & 0xFFF0_FFF0_FFF0_FFF0L) != 0) {
+            return -1;
         }
-        return index;
+
+        // The high lane of the product holds the weighted sum. Lower lanes cannot carry.
+        long weights = (1000L << 48) | (100L << 32) | (10L << 16) | 1L;
+        return (int) ((digits * weights) >>> 48);
     }
 
-    // Returns the end of \d+(?:\.\d+)? starting at index, or index if there is no match
-    private static int skipNumber(String value, int index)
+    private static Unit parseUnit(String size, int start, int end)
     {
-        int end = skipDigits(value, index);
-        if (end == index || end == value.length() || value.charAt(end) != '.') {
-            return end;
+        int unitStart = UnitParser.skipWhitespace(size, end);
+        int unitEnd = UnitParser.skipLetters(size, unitStart);
+        if (end == start || unitEnd == unitStart || UnitParser.skipWhitespace(size, unitEnd) != size.length()) {
+            throw new IllegalArgumentException("size is not a valid data size string: " + size);
         }
-        int fractionEnd = skipDigits(value, end + 1);
-        return fractionEnd == end + 1 ? end : fractionEnd;
+        return Unit.fromUnitString(size, unitStart, unitEnd);
     }
 
     private static long parseLong(String digits, int start, int end)
@@ -351,30 +416,6 @@ public final class DataSize
             result = result * 10 + (digits.charAt(i) - '0');
         }
         return result;
-    }
-
-    // Same result as Double.parseDouble for a match of skipNumber
-    private static double parseDecimal(String number, int start, int end)
-    {
-        // At most 16 characters (15 digits and the dot): mantissa and power of ten are exact doubles, so the single division is correctly rounded
-        if (end - start <= 16) {
-            long mantissa = 0;
-            int scale = 0;
-            boolean fraction = false;
-            for (int i = start; i < end; i++) {
-                char c = number.charAt(i);
-                if (c == '.') {
-                    fraction = true;
-                    continue;
-                }
-                mantissa = mantissa * 10 + (c - '0');
-                if (fraction) {
-                    scale++;
-                }
-            }
-            return mantissa / POWERS_OF_TEN[scale];
-        }
-        return Double.parseDouble(number.substring(start, end));
     }
 
     private static long roundDoubleSizeInUnitToLongBytes(double size, Unit unit)
@@ -478,14 +519,5 @@ public final class DataSize
             }
             throw new IllegalArgumentException("Unknown unit: " + value.substring(start, end));
         }
-    }
-
-    private static String formatValue(double value)
-    {
-        long scaled = round(value * 100);
-        long integerPart = scaled / 100;
-        long fractionalPart = scaled % 100;
-
-        return integerPart + "." + (fractionalPart < 10 ? "0" : "") + fractionalPart;
     }
 }

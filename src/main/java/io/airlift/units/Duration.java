@@ -19,11 +19,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static java.lang.Math.floor;
-import static java.lang.Math.round;
 import static java.lang.String.format;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.DAYS;
@@ -37,13 +34,11 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 public final class Duration
         implements Comparable<Duration>
 {
-    private static final Pattern PATTERN = Pattern.compile("^\\s*(\\d+(?:\\.\\d+)?)\\s*([a-zA-Z]+)\\s*$");
-
-    // We iterate over the TIME_UNITS constant in convertToMostSuccinctTimeUnit()
-    // instead of TimeUnit.values() as the latter results in non-trivial amount of memory
-    // allocation when that method is called in a tight loop. The reason is that the values()
-    // call allocates a new array at each call.
+    // TimeUnit.values() allocates a new array on each call.
     private static final TimeUnit[] TIME_UNITS = TimeUnit.values();
+    private static final Duration[][] DURATIONS = new Duration[TIME_UNITS.length][UnitCache.SIZE];
+    private static final UnitCache<String> STRINGS = new UnitCache<>(TIME_UNITS.length);
+    private static final UnitCache<java.time.Duration> JAVA_DURATIONS = new UnitCache<>(TIME_UNITS.length);
 
     // Indexed by fromUnit.ordinal() * TIME_UNITS.length + toUnit.ordinal()
     private static final double[] CONVERSION_FACTORS = new double[TIME_UNITS.length * TIME_UNITS.length];
@@ -56,7 +51,37 @@ public final class Duration
         }
     }
 
-    public static final Duration ZERO = new Duration(0, SECONDS);
+    public static final Duration ZERO = of(0, SECONDS);
+
+    /**
+     * Creates a duration in the supplied unit, reusing common immutable values.
+     * Unlike {@link #succinctDuration(double, TimeUnit)}, this keeps the supplied unit even for zero.
+     */
+    public static Duration of(double value, TimeUnit unit)
+    {
+        requireNonNull(unit, "unit is null");
+        if (!isCacheable(value)) {
+            return new Duration(value, unit);
+        }
+        Duration[] cache = DURATIONS[unit.ordinal()];
+        long bits = Double.doubleToRawLongBits(value);
+        int index = UnitCache.index(bits);
+        Duration cached = cache[index];
+        // Check the exact bits, including the sign of zero, before reusing a value.
+        if (cached == null || Double.doubleToRawLongBits(cached.value) != bits) {
+            cached = new Duration(value, unit);
+            cache[index] = cached;
+        }
+        return cached;
+    }
+
+    private static boolean isCacheable(double value)
+    {
+        // Allow a little conversion error when deciding what to cache. The key
+        // still uses the exact bits. Avoid writes for fine-grained measurements.
+        double scaled = value * 1000;
+        return Double.isFinite(scaled) && Math.abs(scaled - Math.rint(scaled)) <= 2 * Math.ulp(scaled);
+    }
 
     public static Duration nanosSince(long start)
     {
@@ -76,9 +101,9 @@ public final class Duration
 
         TimeUnit succinctUnit = succinctUnit(value, unit);
         if (succinctUnit == unit) {
-            return new Duration(value, unit);
+            return of(value, unit);
         }
-        return new Duration(convertValue(value, unit, succinctUnit), succinctUnit);
+        return of(convertValue(value, unit, succinctUnit), succinctUnit);
     }
 
     private final double value;
@@ -86,20 +111,23 @@ public final class Duration
 
     public Duration(double value, TimeUnit unit)
     {
+        validate(value, unit);
+        this.value = value;
+        this.unit = unit;
+    }
+
+    private static void validate(double value, TimeUnit unit)
+    {
         if (Double.isInfinite(value)) {
             throw new IllegalArgumentException("value is infinite: " + value);
         }
-        boolean expression = !Double.isNaN(value);
-        if (!expression) {
+        if (Double.isNaN(value)) {
             throw new IllegalArgumentException("value is not a number");
         }
         if (value < 0) {
             throw new IllegalArgumentException("value is negative: " + value);
         }
         requireNonNull(unit, "unit is null");
-
-        this.value = value;
-        this.unit = unit;
     }
 
     public long toMillis()
@@ -125,7 +153,12 @@ public final class Duration
     public long roundTo(TimeUnit timeUnit)
     {
         requireNonNull(timeUnit, "timeUnit is null");
-        double rounded = Math.floor(getValue(timeUnit) + 0.5d);
+        return roundTo(value, unit, timeUnit);
+    }
+
+    private static long roundTo(double value, TimeUnit unit, TimeUnit timeUnit)
+    {
+        double rounded = floor(convertValue(value, unit, timeUnit) + 0.5d);
         if (rounded > Long.MAX_VALUE) {
             throw new IllegalArgumentException(format("value %s %s is too large to be represented in requested unit %s as a long", value, unit, timeUnit));
         }
@@ -137,7 +170,7 @@ public final class Duration
         if (this.unit == timeUnit) {
             return this;
         }
-        return new Duration(getValue(timeUnit), timeUnit);
+        return of(getValue(timeUnit), timeUnit);
     }
 
     public Duration convertToMostSuccinctTimeUnit()
@@ -146,6 +179,16 @@ public final class Duration
     }
 
     public java.time.Duration toJavaTime()
+    {
+        if (!isCacheable(value)) {
+            return computeJavaTime();
+        }
+        long bits = Double.doubleToRawLongBits(value);
+        java.time.Duration cached = JAVA_DURATIONS.get(bits, unit);
+        return cached != null ? cached : JAVA_DURATIONS.put(bits, unit, computeJavaTime());
+    }
+
+    private java.time.Duration computeJavaTime()
     {
         long seconds;
         long nanoAdjustment;
@@ -178,70 +221,134 @@ public final class Duration
     {
         requireNonNull(timeUnit, "timeUnit is null");
         double magnitude = getValue(timeUnit);
-        String timeUnitAbbreviation = timeUnitToString(timeUnit);
-
-        return formatMagnitude(magnitude) + timeUnitAbbreviation;
+        if (!isCacheable(magnitude)) {
+            return UnitFormatter.format(magnitude, timeUnitToString(timeUnit));
+        }
+        long bits = Double.doubleToRawLongBits(magnitude);
+        String cached = STRINGS.get(bits, timeUnit);
+        if (cached != null) {
+            return cached;
+        }
+        return STRINGS.put(bits, timeUnit, UnitFormatter.format(magnitude, timeUnitToString(timeUnit)));
     }
 
-    private static String formatMagnitude(double value)
+    /**
+     * Appends the same text as {@link #toString()} to an existing buffer.
+     */
+    public void appendTo(StringBuilder builder)
     {
-        long scaled = round(value * 100);
-        long integerPart = scaled / 100;
-        long fractionalPart = scaled % 100;
+        appendTo(builder, unit);
+    }
 
-        return integerPart + "." + (fractionalPart < 10 ? "0" : "") + fractionalPart;
+    /**
+     * Appends the same text as {@link #toString(TimeUnit)} to an existing buffer.
+     */
+    public void appendTo(StringBuilder builder, TimeUnit timeUnit)
+    {
+        requireNonNull(timeUnit, "timeUnit is null");
+        UnitFormatter.appendTo(builder, getValue(timeUnit), timeUnitToString(timeUnit));
     }
 
     @JsonCreator
     public static Duration valueOf(String duration)
             throws IllegalArgumentException
     {
+        int end = unitEnd(duration);
+        TimeUnit unit = unitSuffix(duration, end);
+        return of(parseValue(duration, end, unit), unit);
+    }
+
+    /**
+     * Equivalent to {@code valueOf(duration).toMillis()} without constructing a duration.
+     */
+    public static long parseMillis(String duration)
+    {
+        int end = unitEnd(duration);
+        TimeUnit unit = unitSuffix(duration, end);
+        double value = parseValue(duration, end, unit);
+        validate(value, unit);
+        return roundTo(value, unit, MILLISECONDS);
+    }
+
+    private static int unitEnd(String duration)
+    {
         requireNonNull(duration, "duration is null");
         if (duration.isEmpty()) {
             throw new IllegalArgumentException("duration is empty");
         }
-
-        int length = duration.length();
-        int unitLength = unitSuffixLength(duration, length);
-        if (unitLength > 0) {
-            try {
-                TimeUnit timeUnit = valueOfTimeUnit(duration.substring(length - unitLength));
-                double value = Double.parseDouble(duration.substring(0, length - unitLength));
-                return new Duration(value, timeUnit);
-            }
-            catch (Exception ignored) {
-                // Fall through to regex slow path
-            }
+        int end = duration.length();
+        while (end > 0 && UnitParser.isWhitespace(duration.charAt(end - 1))) {
+            end--;
         }
-
-        Matcher matcher = PATTERN.matcher(duration);
-        if (!matcher.matches()) {
-            throw new IllegalArgumentException("duration is not a valid data duration string: " + duration);
+        if (end == 0) {
+            throw invalidDuration(duration);
         }
-
-        double value = Double.parseDouble(matcher.group(1));
-        String unitString = matcher.group(2);
-
-        TimeUnit timeUnit = valueOfTimeUnit(unitString);
-        return new Duration(value, timeUnit);
+        return end;
     }
 
-    private static int unitSuffixLength(String value, int length)
+    private static TimeUnit unitSuffix(String duration, int end)
     {
-        char last = value.charAt(length - 1);
-        if (last == 's') {
-            if (length >= 3) {
-                char secondToLast = value.charAt(length - 2);
-                if (secondToLast == 'n' || secondToLast == 'u' || secondToLast == 'm') {
-                    return 2;
+        switch (duration.charAt(end - 1)) {
+            case 's':
+                if (end >= 3) {
+                    switch (duration.charAt(end - 2)) {
+                        case 'n':
+                            return NANOSECONDS;
+                        case 'u':
+                            return MICROSECONDS;
+                        case 'm':
+                            return MILLISECONDS;
+                        default:
+                            break;
+                    }
+                }
+                return SECONDS;
+            case 'm':
+                return MINUTES;
+            case 'h':
+                return HOURS;
+            case 'd':
+                return DAYS;
+            default:
+                throw invalidDuration(duration);
+        }
+    }
+
+    private static double parseValue(String duration, int end, TimeUnit unit)
+    {
+        int unitStart = end - timeUnitToString(unit).length();
+        int numberStart = UnitParser.skipWhitespace(duration, 0);
+        int numberEnd = UnitParser.skipNumber(duration, numberStart);
+        if (numberEnd > numberStart && UnitParser.skipWhitespace(duration, numberEnd) == unitStart) {
+            return UnitParser.parseDouble(duration, numberStart, numberEnd);
+        }
+
+        // For compatibility, also accept Double.parseDouble syntax such as
+        // ".5s", "1e3ms" and "-0s" when there is no trailing whitespace.
+        if (end == duration.length()) {
+            try {
+                double value = Double.parseDouble(duration.substring(0, unitStart));
+                if (Double.isFinite(value) && value >= 0) {
+                    return value;
                 }
             }
-            return 1;
+            catch (NumberFormatException ignored) {
+                // Report the same validation errors as the decimal parser.
+            }
         }
-        if (last == 'm' || last == 'h' || last == 'd') {
-            return 1;
+        throw invalidDuration(duration);
+    }
+
+    private static IllegalArgumentException invalidDuration(String duration)
+    {
+        int start = UnitParser.skipWhitespace(duration, 0);
+        int end = UnitParser.skipNumber(duration, start);
+        int unitStart = UnitParser.skipWhitespace(duration, end);
+        int unitEnd = UnitParser.skipLetters(duration, unitStart);
+        if (end > start && unitEnd > unitStart && UnitParser.skipWhitespace(duration, unitEnd) == duration.length()) {
+            return new IllegalArgumentException("Unknown time unit: " + duration.substring(unitStart, unitEnd));
         }
-        return 0;
+        return new IllegalArgumentException("duration is not a valid data duration string: " + duration);
     }
 
     private static TimeUnit succinctUnit(double value, TimeUnit unit)
