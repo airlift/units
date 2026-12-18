@@ -27,7 +27,6 @@ import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
-import static io.airlift.units.DataSize.Unit.BYTE;
 import static io.airlift.units.DataSize.Unit.MEGABYTE;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
@@ -43,7 +42,6 @@ import static org.openjdk.jmh.annotations.Scope.Thread;
 @Measurement(iterations = 5, time = 500, timeUnit = MILLISECONDS)
 public class BenchmarkUnits
 {
-    private final long[] megabytes = {0, 1, 16, 64, 128, 256, 512, 1024};
     private final long[] millis = {0, 1, 10, 100, 250, 500, 1000, 1500};
     private final String[] sizes = {"0B", "1024B", "64MB", "1.5 GB", "256kB", "1TB", "67108864B", "512 MB"};
     private final String[] times = {"0ns", "1us", "10ms", "500 ms", "1.50s", "30.00s", "5m", "2h"};
@@ -58,52 +56,16 @@ public class BenchmarkUnits
     @Setup
     public void setup()
     {
-        // Generate uncached byte counts outside the timed operations.
+        // Generate nine-digit byte counts outside the timed operations.
         for (int i = 0; i < byteCounts.length; i++) {
             byteCounts[i] = (123_456_789L + 2L * i) + "B";
         }
     }
 
     @Benchmark
-    public DataSize createSize()
-    {
-        return DataSize.of(megabytes[index++ & 7], MEGABYTE);
-    }
-
-    @Benchmark
-    public Duration createDuration()
-    {
-        return Duration.of(millis[index++ & 7], MILLISECONDS);
-    }
-
-    @Benchmark
-    public DataSize succinctBytes()
-    {
-        return DataSize.succinctBytes(megabytes[index++ & 7] * MEGABYTE.inBytes());
-    }
-
-    @Benchmark
     public Duration succinctNanos()
     {
         return Duration.succinctNanos(MILLISECONDS.toNanos(millis[index++ & 7]));
-    }
-
-    @Benchmark
-    public DataSize convertSize()
-    {
-        return size.to(BYTE);
-    }
-
-    @Benchmark
-    public Duration convertDuration()
-    {
-        return duration.convertTo(MILLISECONDS);
-    }
-
-    @Benchmark
-    public java.time.Duration toJavaTime()
-    {
-        return duration.toJavaTime();
     }
 
     @Benchmark

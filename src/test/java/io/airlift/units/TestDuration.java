@@ -203,7 +203,7 @@ public class TestDuration
     @Test(dataProvider = "printedValues")
     public void testToString(String expectedString, double value, TimeUnit unit)
     {
-        Duration duration = Duration.of(value, unit);
+        Duration duration = new Duration(value, unit);
         assertEquals(duration.toString(), expectedString);
         StringBuilder builder = new StringBuilder("duration=");
         duration.appendTo(builder);
@@ -214,7 +214,7 @@ public class TestDuration
     public void testFormatRounding()
     {
         for (double value : new double[] {-0.0, 0, Double.MIN_VALUE, 0.001, 0.005, 0.125, Math.nextDown(1.005), 1.005, Math.nextUp(1.005), 2.675, 9.999, 1e15, Double.MAX_VALUE}) {
-            Duration duration = Duration.of(value, SECONDS);
+            Duration duration = new Duration(value, SECONDS);
             assertThat(duration.getValue()).isEqualTo(value);
             for (TimeUnit unit : TimeUnit.values()) {
                 long scaled = Math.round(duration.getValue(unit) * 100);
@@ -228,40 +228,14 @@ public class TestDuration
     }
 
     @Test
-    public void testReusePreservesValueAndUnit()
+    public void testAppendToInDifferentUnits()
     {
         Duration duration = new Duration(1.5, SECONDS);
-        assertThat(duration.convertTo(SECONDS)).isSameAs(duration);
-        assertThat(duration.convertToMostSuccinctTimeUnit()).isSameAs(duration);
-        assertThat(duration.convertTo(MILLISECONDS).toString()).isEqualTo("1500.00ms");
-        assertThat(duration.toString()).isEqualTo("1.50s");
-        assertThat(Duration.of(0, HOURS).getUnit()).isEqualTo(HOURS);
-        assertThat(Duration.of(-0.0, HOURS).getValue()).isEqualTo(-0.0);
-        assertThat(Duration.of(0.0, HOURS).getValue()).isEqualTo(0.0);
-        assertThat(Duration.of(-0.0, HOURS).toString()).isEqualTo("0.00h");
-        assertThat(Duration.of(0.0, HOURS).toString()).isEqualTo("0.00h");
-        assertThat(Duration.of(1.001, SECONDS).getValue()).isEqualTo(1.001);
-        assertThat(Duration.of(Math.nextUp(1.001), SECONDS).getValue()).isEqualTo(Math.nextUp(1.001));
-        assertThatThrownBy(() -> Duration.of(Double.NaN, HOURS)).hasMessage("value is not a number");
-        assertThatThrownBy(() -> Duration.of(-1, HOURS)).hasMessage("value is negative: -1.0");
-        assertThatThrownBy(() -> Duration.of(1, null)).hasMessage("unit is null");
-    }
-
-    @Test(threadPoolSize = 4, invocationCount = 4)
-    public void testConcurrentReuse()
-    {
-        // More distinct keys than cache slots, for both the objects and their derived values.
-        for (int i = 0; i < 1024; i++) {
-            Duration duration = Duration.of(i, MILLISECONDS);
-            assertEquals(duration.getValue(), (double) i);
-            assertEquals(duration.toString(), i + ".00ms");
-            assertEquals(duration.toJavaTime(), java.time.Duration.ofMillis(i));
-
-            DataSize size = DataSize.of(i, DataSize.Unit.MEGABYTE);
-            assertEquals(size.toBytes(), ((long) i) << 20);
-            assertEquals(size.toString(), i == 0 ? "0B" : i + "MB");
-            assertEquals(size.toBytesValueString(), (((long) i) << 20) + "B");
-        }
+        StringBuilder builder = new StringBuilder(32);
+        duration.appendTo(builder, MILLISECONDS);
+        builder.append(" = ");
+        duration.appendTo(builder);
+        assertThat(builder.toString()).isEqualTo("1500.00ms = 1.50s");
     }
 
     @Test(dataProvider = "printedValues")

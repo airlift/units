@@ -36,9 +36,6 @@ public final class Duration
 {
     // TimeUnit.values() allocates a new array on each call.
     private static final TimeUnit[] TIME_UNITS = TimeUnit.values();
-    private static final Duration[][] DURATIONS = new Duration[TIME_UNITS.length][UnitCache.SIZE];
-    private static final UnitCache<String> STRINGS = new UnitCache<>(TIME_UNITS.length);
-    private static final UnitCache<java.time.Duration> JAVA_DURATIONS = new UnitCache<>(TIME_UNITS.length);
 
     // Indexed by fromUnit.ordinal() * TIME_UNITS.length + toUnit.ordinal()
     private static final double[] CONVERSION_FACTORS = new double[TIME_UNITS.length * TIME_UNITS.length];
@@ -51,37 +48,7 @@ public final class Duration
         }
     }
 
-    public static final Duration ZERO = of(0, SECONDS);
-
-    /**
-     * Creates a duration in the supplied unit, reusing common immutable values.
-     * Unlike {@link #succinctDuration(double, TimeUnit)}, this keeps the supplied unit even for zero.
-     */
-    public static Duration of(double value, TimeUnit unit)
-    {
-        requireNonNull(unit, "unit is null");
-        if (!isCacheable(value)) {
-            return new Duration(value, unit);
-        }
-        Duration[] cache = DURATIONS[unit.ordinal()];
-        long bits = Double.doubleToRawLongBits(value);
-        int index = UnitCache.index(bits);
-        Duration cached = cache[index];
-        // Check the exact bits, including the sign of zero, before reusing a value.
-        if (cached == null || Double.doubleToRawLongBits(cached.value) != bits) {
-            cached = new Duration(value, unit);
-            cache[index] = cached;
-        }
-        return cached;
-    }
-
-    private static boolean isCacheable(double value)
-    {
-        // Allow a little conversion error when deciding what to cache. The key
-        // still uses the exact bits. Avoid writes for fine-grained measurements.
-        double scaled = value * 1000;
-        return Double.isFinite(scaled) && Math.abs(scaled - Math.rint(scaled)) <= 2 * Math.ulp(scaled);
-    }
+    public static final Duration ZERO = new Duration(0, SECONDS);
 
     public static Duration nanosSince(long start)
     {
@@ -101,9 +68,9 @@ public final class Duration
 
         TimeUnit succinctUnit = succinctUnit(value, unit);
         if (succinctUnit == unit) {
-            return of(value, unit);
+            return new Duration(value, unit);
         }
-        return of(convertValue(value, unit, succinctUnit), succinctUnit);
+        return new Duration(convertValue(value, unit, succinctUnit), succinctUnit);
     }
 
     private final double value;
@@ -170,7 +137,7 @@ public final class Duration
         if (this.unit == timeUnit) {
             return this;
         }
-        return of(getValue(timeUnit), timeUnit);
+        return new Duration(getValue(timeUnit), timeUnit);
     }
 
     public Duration convertToMostSuccinctTimeUnit()
@@ -179,16 +146,6 @@ public final class Duration
     }
 
     public java.time.Duration toJavaTime()
-    {
-        if (!isCacheable(value)) {
-            return computeJavaTime();
-        }
-        long bits = Double.doubleToRawLongBits(value);
-        java.time.Duration cached = JAVA_DURATIONS.get(bits, unit);
-        return cached != null ? cached : JAVA_DURATIONS.put(bits, unit, computeJavaTime());
-    }
-
-    private java.time.Duration computeJavaTime()
     {
         long seconds;
         long nanoAdjustment;
@@ -220,16 +177,7 @@ public final class Duration
     public String toString(TimeUnit timeUnit)
     {
         requireNonNull(timeUnit, "timeUnit is null");
-        double magnitude = getValue(timeUnit);
-        if (!isCacheable(magnitude)) {
-            return UnitFormatter.format(magnitude, timeUnitToString(timeUnit));
-        }
-        long bits = Double.doubleToRawLongBits(magnitude);
-        String cached = STRINGS.get(bits, timeUnit);
-        if (cached != null) {
-            return cached;
-        }
-        return STRINGS.put(bits, timeUnit, UnitFormatter.format(magnitude, timeUnitToString(timeUnit)));
+        return UnitFormatter.format(getValue(timeUnit), timeUnitToString(timeUnit));
     }
 
     /**
@@ -255,7 +203,7 @@ public final class Duration
     {
         int end = unitEnd(duration);
         TimeUnit unit = unitSuffix(duration, end);
-        return of(parseValue(duration, end, unit), unit);
+        return new Duration(parseValue(duration, end, unit), unit);
     }
 
     /**
