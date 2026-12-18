@@ -35,6 +35,7 @@ import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.offset;
 import static org.assertj.core.data.Percentage.withPercentage;
 import static org.testng.Assert.assertEquals;
@@ -202,7 +203,65 @@ public class TestDuration
     @Test(dataProvider = "printedValues")
     public void testToString(String expectedString, double value, TimeUnit unit)
     {
-        assertEquals(new Duration(value, unit).toString(), expectedString);
+        Duration duration = Duration.of(value, unit);
+        assertEquals(duration.toString(), expectedString);
+        StringBuilder builder = new StringBuilder("duration=");
+        duration.appendTo(builder);
+        assertEquals(builder.toString(), "duration=" + expectedString);
+    }
+
+    @Test
+    public void testFormatRounding()
+    {
+        for (double value : new double[] {-0.0, 0, Double.MIN_VALUE, 0.001, 0.005, 0.125, Math.nextDown(1.005), 1.005, Math.nextUp(1.005), 2.675, 9.999, 1e15, Double.MAX_VALUE}) {
+            Duration duration = Duration.of(value, SECONDS);
+            assertThat(duration.getValue()).isEqualTo(value);
+            for (TimeUnit unit : TimeUnit.values()) {
+                long scaled = Math.round(duration.getValue(unit) * 100);
+                String expected = String.format(Locale.ENGLISH, "%d.%02d%s", scaled / 100, scaled % 100, Duration.timeUnitToString(unit));
+                assertThat(duration.toString(unit)).isEqualTo(expected);
+                StringBuilder builder = new StringBuilder();
+                duration.appendTo(builder, unit);
+                assertThat(builder.toString()).isEqualTo(expected);
+            }
+        }
+    }
+
+    @Test
+    public void testReusePreservesValueAndUnit()
+    {
+        Duration duration = new Duration(1.5, SECONDS);
+        assertThat(duration.convertTo(SECONDS)).isSameAs(duration);
+        assertThat(duration.convertToMostSuccinctTimeUnit()).isSameAs(duration);
+        assertThat(duration.convertTo(MILLISECONDS).toString()).isEqualTo("1500.00ms");
+        assertThat(duration.toString()).isEqualTo("1.50s");
+        assertThat(Duration.of(0, HOURS).getUnit()).isEqualTo(HOURS);
+        assertThat(Duration.of(-0.0, HOURS).getValue()).isEqualTo(-0.0);
+        assertThat(Duration.of(0.0, HOURS).getValue()).isEqualTo(0.0);
+        assertThat(Duration.of(-0.0, HOURS).toString()).isEqualTo("0.00h");
+        assertThat(Duration.of(0.0, HOURS).toString()).isEqualTo("0.00h");
+        assertThat(Duration.of(1.001, SECONDS).getValue()).isEqualTo(1.001);
+        assertThat(Duration.of(Math.nextUp(1.001), SECONDS).getValue()).isEqualTo(Math.nextUp(1.001));
+        assertThatThrownBy(() -> Duration.of(Double.NaN, HOURS)).hasMessage("value is not a number");
+        assertThatThrownBy(() -> Duration.of(-1, HOURS)).hasMessage("value is negative: -1.0");
+        assertThatThrownBy(() -> Duration.of(1, null)).hasMessage("unit is null");
+    }
+
+    @Test(threadPoolSize = 4, invocationCount = 4)
+    public void testConcurrentReuse()
+    {
+        // More distinct keys than cache slots, for both the objects and their derived values.
+        for (int i = 0; i < 1024; i++) {
+            Duration duration = Duration.of(i, MILLISECONDS);
+            assertEquals(duration.getValue(), (double) i);
+            assertEquals(duration.toString(), i + ".00ms");
+            assertEquals(duration.toJavaTime(), java.time.Duration.ofMillis(i));
+
+            DataSize size = DataSize.of(i, DataSize.Unit.MEGABYTE);
+            assertEquals(size.toBytes(), ((long) i) << 20);
+            assertEquals(size.toString(), i == 0 ? "0B" : i + "MB");
+            assertEquals(size.toBytesValueString(), (((long) i) << 20) + "B");
+        }
     }
 
     @Test(dataProvider = "printedValues")
@@ -228,6 +287,33 @@ public class TestDuration
 
         assertEquals(duration.getUnit(), expectedUnit);
         assertEquals(duration.getValue(), expectedValue);
+        assertEquals(Duration.parseMillis(string), duration.toMillis());
+    }
+
+    @Test
+    public void testParseMillis()
+    {
+        assertThat(Duration.parseMillis("\t 0001.50\r\ns\f")).isEqualTo(1500);
+        assertThat(Duration.parseMillis("500us")).isEqualTo(1);
+        assertThat(Duration.parseMillis("499us")).isZero();
+        assertThat(Duration.parseMillis("0.000499999999999999s")).isZero();
+        assertThat(Duration.valueOf("123456789012345678901.5ns").getValue()).isEqualTo(123456789012345678901.5);
+        assertThatThrownBy(() -> Duration.parseMillis("99999999999999999999d")).hasMessageContaining("too large");
+        assertThatThrownBy(() -> Duration.parseMillis("1MS")).hasMessage("Unknown time unit: MS");
+        for (String invalid : new String[] {" ", "-1s", "1.0.1s", "1_0s", "1", "1\u00A0s", "1 s 2", "1e2s ", ".5s "}) {
+            assertThatThrownBy(() -> Duration.valueOf(invalid)).hasMessage("duration is not a valid data duration string: " + invalid);
+            assertThatThrownBy(() -> Duration.parseMillis(invalid)).hasMessage("duration is not a valid data duration string: " + invalid);
+        }
+    }
+
+    @Test
+    public void testLenientDurationSyntax()
+    {
+        for (String number : new String[] {"+1", "-0", ".5", "1.", "1e2", "0x1.8p1", "1d"}) {
+            Duration expected = new Duration(Double.parseDouble(number), SECONDS);
+            assertThat(Duration.valueOf(number + "s").getValue()).isEqualTo(expected.getValue());
+            assertThat(Duration.parseMillis(number + "s")).isEqualTo(expected.toMillis());
+        }
     }
 
     @Test(expectedExceptions = NullPointerException.class, expectedExceptionsMessageRegExp = "duration is null")
@@ -351,13 +437,12 @@ public class TestDuration
         catch (NullPointerException e) {
             // ok
         }
-        try {
-            duration.toString(null);
-            fail("Expected NullPointerException");
-        }
-        catch (NullPointerException e) {
-            // ok
-        }
+        assertThatThrownBy(() -> duration.toString(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("timeUnit is null");
+        assertThatThrownBy(() -> duration.appendTo(new StringBuilder(), null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("timeUnit is null");
     }
 
     @Test

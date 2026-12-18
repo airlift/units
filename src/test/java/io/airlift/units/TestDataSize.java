@@ -156,7 +156,32 @@ public class TestDataSize
     @Test(dataProvider = "printedValues")
     public void testToString(String expectedString, double value, DataSize.Unit unit)
     {
-        assertEquals(new DataSize(value, unit).toString(), expectedString);
+        DataSize size = new DataSize(value, unit);
+        assertEquals(size.toString(), expectedString);
+        StringBuilder builder = new StringBuilder("size=");
+        size.appendTo(builder);
+        assertEquals(builder.toString(), "size=" + expectedString);
+    }
+
+    @Test
+    public void testDisplayUnitAndBytes()
+    {
+        assertThat(DataSize.valueOf("0MB")).isSameAs(DataSize.ZERO);
+        assertThat(DataSize.valueOf("0.0MB").getUnit()).isEqualTo(MEGABYTE);
+        assertThat(DataSize.ZERO.to(MEGABYTE).toString()).isEqualTo("0MB");
+        DataSize size = DataSize.of(64, MEGABYTE);
+        assertThat(size.to(MEGABYTE)).isSameAs(size);
+        assertThat(size.succinct()).isSameAs(size);
+        assertThat(size.toString()).isEqualTo("64MB");
+        assertThat(size.toBytesValueString()).isEqualTo("67108864B");
+        assertThat(size.to(KILOBYTE).toString()).isEqualTo("65536kB");
+        assertThat(size.toString()).isEqualTo("64MB");
+
+        StringBuilder builder = new StringBuilder();
+        DataSize.ofBytes(Long.MAX_VALUE).appendTo(builder);
+        assertThat(builder.toString()).isEqualTo("9223372036854775807B");
+        assertThat(DataSize.ofBytes(128).to(KILOBYTE).toString()).isEqualTo("0.13kB");
+        assertThat(DataSize.ofBytes(1023).to(KILOBYTE).toString()).isEqualTo("1.00kB");
     }
 
     @Test(dataProvider = "printedValues")
@@ -181,6 +206,67 @@ public class TestDataSize
 
         assertEquals(size.getUnit(), expectedUnit);
         assertThat(size.getValue()).isCloseTo(expectedValue, within(0.001));
+        assertEquals(DataSize.parseBytes(string), size.toBytes());
+    }
+
+    @Test
+    public void testParseBytes()
+    {
+        assertThat(DataSize.parseBytes("\t 001.50\r\nkB\f")).isEqualTo(1536);
+        assertThat(DataSize.parseBytes("9223372036854775807B")).isEqualTo(Long.MAX_VALUE);
+        assertThat(DataSize.parseBytes(" 9007199254740993 B ")).isEqualTo((1L << 53) + 1);
+        assertThat(DataSize.parseBytes("9007199254740993.0B")).isEqualTo(1L << 53);
+        assertThat(DataSize.parseBytes("0.4999999999999998B")).isZero();
+        assertThat(DataSize.parseBytes("0.5B")).isEqualTo(1);
+        assertThat(DataSize.parseBytes("0000000000000000000001234MB")).isEqualTo(1234L << 20);
+        assertThatThrownBy(() -> DataSize.parseBytes("8192PB")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> DataSize.parseBytes("9223372036854775808B"))
+                .isInstanceOf(NumberFormatException.class)
+                .hasMessage("For input string: \"9223372036854775808\"");
+        assertThatThrownBy(() -> DataSize.parseBytes("10KB")).hasMessage("Unknown unit: KB");
+        for (String invalid : new String[] {" ", "+1B", "-1B", ".5B", "1.B", "1.0.1B", "1e2B", "1_0B", "1", "1\u00A0B", "1 B 2"}) {
+            assertThatThrownBy(() -> DataSize.valueOf(invalid)).hasMessage("size is not a valid data size string: " + invalid);
+            assertThatThrownBy(() -> DataSize.parseBytes(invalid)).hasMessage("size is not a valid data size string: " + invalid);
+        }
+    }
+
+    @Test
+    public void testParseByteCounts()
+    {
+        String digits = "1234567890123456789";
+        for (int length = 1; length <= digits.length(); length++) {
+            String number = digits.substring(0, length);
+            assertByteCount(number + "B", Long.parseLong(number));
+        }
+        assertByteCount("0000000000000000001B", 1);
+        assertByteCount("999999999999999999B", 999_999_999_999_999_999L);
+        assertByteCount("9223372036854775807B", Long.MAX_VALUE);
+        assertByteCount("-0000B", 0);
+        assertByteCount("12345\u0666789B", 123_456_789);
+        assertByteCount("12345.67B", 12_346);
+        assertThatThrownBy(() -> DataSize.valueOf("9999999999999999999B")).isInstanceOf(NumberFormatException.class);
+    }
+
+    private static void assertByteCount(String input, long expected)
+    {
+        DataSize size = DataSize.valueOf(input);
+        assertThat(size.getUnit()).isEqualTo(BYTE);
+        assertThat(size.toBytes()).isEqualTo(expected);
+        assertThat(DataSize.parseBytes(input)).isEqualTo(expected);
+    }
+
+    @Test
+    public void testInvalidByteCountDigits()
+    {
+        // Check each lane, including characters whose low byte looks like an ASCII digit.
+        String input = "123456789B";
+        for (int i = 0; i < 8; i++) {
+            for (char invalid : new char[] {'/', ':', '\u0130', '\uFFFF'}) {
+                String value = input.substring(0, i) + invalid + input.substring(i + 1);
+                assertThatThrownBy(() -> DataSize.valueOf(value)).hasMessage("size is not a valid data size string: " + value);
+                assertThatThrownBy(() -> DataSize.parseBytes(value)).hasMessage("size is not a valid data size string: " + value);
+            }
+        }
     }
 
     @Test
@@ -198,9 +284,9 @@ public class TestDataSize
         assertValueOf(" \t\u000B\f\r12.5 kB\n", 12.5, KILOBYTE);
         assertValueOf("3EB", 3, EXABYTE);
         assertEquals(DataSize.valueOf("0.000000000001TB"), DataSize.ofBytes(1));
-        // integer parse cutoff: 18 digits parsed in place, 19 digits by Long.parseLong
-        assertEquals(DataSize.valueOf("999999999999999999B"), DataSize.ofBytes(999_999_999_999_999_999L));
-        assertEquals(DataSize.valueOf("9223372036854775807B"), DataSize.ofBytes(Long.MAX_VALUE));
+        // The space before B selects the general parser, which uses Long.parseLong above 18 digits.
+        assertByteCount("999999999999999999 B", 999_999_999_999_999_999L);
+        assertByteCount("9223372036854775807 B", Long.MAX_VALUE);
         // decimal parse cutoff: 15 digits use the exact power-of-ten division, 16 digits use Double.parseDouble
         assertEquals(DataSize.valueOf("0.00000000000001PB"), DataSize.ofBytes(11));
         assertEquals(DataSize.valueOf("936740952194525.1kB"), DataSize.ofBytes(959222735047193728L));
