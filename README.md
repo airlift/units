@@ -5,28 +5,30 @@ Units is a Java library for immutable, human-friendly units.
 
 ## Avoiding allocations
 
-Use `DataSize.of`, `DataSize.ofBytes` and `Duration.of` for repeated quantities.
-The factories, `valueOf`, unit conversions and string representations reuse common
-values after warmup. Each unit has a bounded cache. A miss can allocate, and
-callers should compare values using `equals`. Converting to the current unit
-returns the original object.
-
-For changing inputs, parse directly to a primitive when you only need bytes or
-rounded milliseconds. To write display text, reuse a `StringBuilder` with enough
-capacity for the output.
+When you only need bytes or rounded milliseconds, parse directly to a `long`
+to avoid creating a `DataSize` or `Duration` object.
 
 ```java
 long bytes = DataSize.parseBytes("1.5 GB");
 long millis = Duration.parseMillis("1.25s");
-
-StringBuilder buffer = new StringBuilder(32);
-DataSize.succinctBytes(bytes).appendTo(buffer);
-buffer.append(" in ");
-Duration.of(millis, TimeUnit.MILLISECONDS).appendTo(buffer);
 ```
 
-Integer byte counts retain full `long` precision. Creating a string with
-`buffer.toString()` and running a JSON codec can still allocate.
+Integer byte counts retain full `long` precision.
+
+To format existing values without creating intermediate strings, append to a
+reusable `StringBuilder` with enough capacity for the output.
+
+```java
+void appendTransfer(StringBuilder buffer, DataSize size, Duration duration)
+{
+    size.appendTo(buffer);
+    buffer.append(" in ");
+    duration.appendTo(buffer);
+}
+```
+
+Calling `valueOf`, creating a string with `toString()` and running a JSON codec
+can still allocate.
 
 ## Measuring allocations
 

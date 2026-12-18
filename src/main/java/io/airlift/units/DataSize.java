@@ -31,8 +31,6 @@ public final class DataSize
 
     // Unit.values() allocates a new array on each call.
     private static final Unit[] DATASIZE_UNITS = Unit.values();
-    private static final DataSize[][] SIZES = new DataSize[DATASIZE_UNITS.length][UnitCache.SIZE];
-    private static final UnitCache<String> STRINGS = new UnitCache<>(DATASIZE_UNITS.length);
 
     /**
      * Creates a {@link DataSize} instance with the provided quantity of the provided {@link Unit}. This
@@ -48,7 +46,7 @@ public final class DataSize
         if (size == 0) {
             return ZERO;
         }
-        return ofBytes(toBytes(size, unit), unit);
+        return new DataSize(toBytes(size, unit), unit);
     }
 
     private static long toBytes(long size, Unit unit)
@@ -73,30 +71,7 @@ public final class DataSize
         if (bytes == 0) {
             return ZERO;
         }
-        return ofBytes(bytes, Unit.BYTE);
-    }
-
-    private static DataSize ofBytes(long bytes, Unit unit)
-    {
-        if (!isCacheable(bytes)) {
-            return new DataSize(bytes, unit);
-        }
-
-        DataSize[] cache = SIZES[unit.ordinal()];
-        int index = UnitCache.index(bytes);
-        DataSize cached = cache[index];
-        if (cached == null || cached.bytes != bytes) {
-            cached = new DataSize(bytes, unit);
-            cache[index] = cached;
-        }
-        return cached;
-    }
-
-    private static boolean isCacheable(long bytes)
-    {
-        // Cache 0..1023 and their power-of-two multiples, including their JSON byte counts.
-        // Arbitrary byte counters should not evict these on every update.
-        return Long.numberOfLeadingZeros(bytes) + Long.numberOfTrailingZeros(bytes) >= Long.SIZE - 10;
+        return new DataSize(bytes, Unit.BYTE);
     }
 
     /**
@@ -107,7 +82,7 @@ public final class DataSize
         if (bytes == 0) {
             return ZERO;
         }
-        return ofBytes(bytes, succinctUnit(bytes));
+        return new DataSize(bytes, succinctUnit(bytes));
     }
 
     /**
@@ -123,7 +98,7 @@ public final class DataSize
             return ZERO;
         }
         long roundedSize = roundDoubleSizeInUnitToLongBytes(size, unit);
-        return succinctBytes(roundedSize);
+        return new DataSize(roundedSize, succinctUnit(roundedSize));
     }
 
     private final long bytes;
@@ -229,7 +204,7 @@ public final class DataSize
         if (unit == this.unit) {
             return this;
         }
-        return ofBytes(bytes, requireNonNull(unit, "unit is null"));
+        return new DataSize(bytes, unit);
     }
 
     public DataSize succinct()
@@ -250,30 +225,16 @@ public final class DataSize
     @JsonValue
     public String toBytesValueString()
     {
-        return formatSize(Unit.BYTE);
+        return bytes + Unit.BYTE.getUnitString();
     }
 
     @Override
     public String toString()
     {
-        return formatSize(unit);
-    }
-
-    private String formatSize(Unit unit)
-    {
-        if (!isCacheable(bytes)) {
-            return formatUncached(unit);
-        }
-        String cached = STRINGS.get(bytes, unit);
-        return cached != null ? cached : STRINGS.put(bytes, unit, formatUncached(unit));
-    }
-
-    private String formatUncached(Unit unit)
-    {
         if (unit == Unit.BYTE) {
-            return bytes + unit.getUnitString();
+            return toBytesValueString();
         }
-        double unitValue = getValue(unit);
+        double unitValue = getValue();
         if (floor(unitValue) == unitValue) {
             return ((long) unitValue) + unit.getUnitString();
         }
@@ -311,7 +272,7 @@ public final class DataSize
         if (size.indexOf('.', start) == -1) {
             return of(parseLong(size, start, end), unit);
         }
-        return ofBytes(roundDoubleSizeInUnitToLongBytes(UnitParser.parseDouble(size, start, end), unit), unit);
+        return new DataSize(roundDoubleSizeInUnitToLongBytes(UnitParser.parseDouble(size, start, end), unit), unit);
     }
 
     /**
